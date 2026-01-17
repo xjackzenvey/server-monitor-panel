@@ -121,7 +121,8 @@ PORT = 60000
 ### GPU监控配置
 GPU监控功能会自动检测系统是否支持：
 - 需要安装Nvidia驱动
-- 需要安装GPUtil库（已包含在requirements.txt中）
+- 需要安装nvidia-smi工具（通常随Nvidia驱动一起安装）
+- 不再依赖GPUtil库，使用系统自带的nvidia-smi命令
 
 ## 🛡️ 安全建议
 

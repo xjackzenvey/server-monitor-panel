@@ -8,11 +8,19 @@ import json
 from datetime import datetime
 import os
 import sys
+import subprocess
+import re
 
+# GPU检测标志
+GPU_AVAILABLE = False
 try:
-    import GPUtil
-    GPU_AVAILABLE = True
-except ImportError:
+    # 尝试调用nvidia-smi来检测GPU
+    result = subprocess.run(['nvidia-smi', '--query-gpu=name,driver_version', '--format=csv,noheader,nounits'],
+                          capture_output=True, text=True, timeout=5)
+    if result.returncode == 0:
+        print('ok')
+        GPU_AVAILABLE = True
+except (FileNotFoundError, subprocess.TimeoutExpired, subprocess.SubprocessError):
     GPU_AVAILABLE = False
 
 app = Flask(__name__)
@@ -166,30 +174,80 @@ def get_network_io():
 def get_gpu_info():
     """获取GPU信息"""
     if not GPU_AVAILABLE:
-        return {'available': False, 'error': 'GPUtil not available'}
+        return {'available': False, 'error': 'NVIDIA GPU not available or nvidia-smi not found'}
     
     try:
-        gpus = GPUtil.getGPUs()
+        # 获取GPU基本信息
+        query_fields = 'index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw'
+        result = subprocess.run([
+            'nvidia-smi',
+            f'--query-gpu={query_fields}',
+            '--format=csv,noheader,nounits'
+        ], capture_output=True, text=True, timeout=5)
+        
+        if result.returncode != 0:
+            return {'available': False, 'error': f'nvidia-smi failed: {result.stderr}'}
+        
         gpu_list = []
+        lines = result.stdout.strip().split('\n')
+        for line in lines:
+            if not line.strip():
+                continue
+            parts = [part.strip() for part in line.split(',')]
+            if len(parts) >= 7:  # 现在只需要7个字段
+                try:
+                    # 处理可能的"N/A"值
+                    def safe_float(value, default=0):
+                        if value == 'N/A':
+                            return default
+                        try:
+                            return float(value)
+                        except (ValueError, TypeError):
+                            return default
+                    
+                    def safe_int(value, default=0):
+                        if value == 'N/A':
+                            return default
+                        try:
+                            return int(float(value))  # 先转float再转int，处理科学计数法
+                        except (ValueError, TypeError):
+                            return default
+                    
+                    gpu_info = {
+                        'id': safe_int(parts[0]),
+                        'name': parts[1],
+                        'load': safe_float(parts[2]),
+                        'memory_used': safe_int(parts[3]),
+                        'memory_total': safe_int(parts[4], 1),  # 避免除零
+                        'temperature': safe_int(parts[5]),
+                        'power': safe_float(parts[6]),
+                        'timestamp': datetime.now().isoformat()
+                    }
+                    # 计算内存使用百分比
+                    if gpu_info['memory_total'] > 0:
+                        gpu_info['memory_percentage'] = (gpu_info['memory_used'] / gpu_info['memory_total']) * 100
+                    else:
+                        gpu_info['memory_percentage'] = 0
+                    
+                    # 确保所有数值在合理范围内
+                    gpu_info['load'] = max(0, min(100, gpu_info['load']))
+                    gpu_info['memory_percentage'] = max(0, min(100, gpu_info['memory_percentage']))
+                    gpu_info['temperature'] = max(0, min(120, gpu_info['temperature']))
+                    
+                    gpu_list.append(gpu_info)
+                except Exception as e:
+                    print(f"Error parsing GPU data: {e}")
+                    continue  # 跳过格式错误的行
         
-        for gpu in gpus:
-            gpu_list.append({
-                'id': gpu.id,
-                'name': gpu.name,
-                'load': gpu.load * 100,
-                'memory_used': gpu.memoryUsed,
-                'memory_total': gpu.memoryTotal,
-                'memory_percentage': (gpu.memoryUsed / gpu.memoryTotal) * 100,
-                'temperature': gpu.temperature,
-                'power': gpu.power if hasattr(gpu, 'power') else None,
-                'timestamp': datetime.now().isoformat()
-            })
-        
-        return {
-            'available': True,
-            'gpus': gpu_list,
-            'count': len(gpu_list)
-        }
+        if gpu_list:
+            return {
+                'available': True,
+                'gpus': gpu_list,
+                'count': len(gpu_list)
+            }
+        else:
+            return {'available': False, 'error': 'No GPU data parsed from nvidia-smi'}
+            
     except Exception as e:
         return {'available': False, 'error': str(e)}
 

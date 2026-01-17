@@ -1,5 +1,5 @@
 Flask==2.3.3
 psutil==5.9.5
 Werkzeug==2.3.7
-GPUtil==1.4.0
+# GPUtil removed - using nvidia-smi for GPU detection instead
 flask-cors==4.0.0
